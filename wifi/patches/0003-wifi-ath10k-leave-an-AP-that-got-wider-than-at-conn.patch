@@ -1,0 +1,65 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chariox <noreply@chariox.com>
+Date: Wed, 23 Dec 2026 21:30:00 +0000
+Subject: [PATCH] wifi: ath10k: leave an AP that got wider than at connection
+ on WCN3990
+
+The vdev of a connected station now stays up when the AP changes its
+bandwidth, on the width it was started with. An AP that was narrow at that
+moment and is wider later may send frames this vdev cannot receive.
+
+Ask mac80211 to leave such an AP. It does so in the normal order (keys and
+peer first, then the vdev), and the next connection starts with the new
+width. Becoming narrower, and wide again up to the first width, still needs
+no new connection.
+---
+diff --git a/drivers/net/wireless/ath/ath10k/mac.c b/drivers/net/wireless/ath/ath10k/mac.c
+--- a/drivers/net/wireless/ath/ath10k/mac.c
++++ b/drivers/net/wireless/ath/ath10k/mac.c
+@@ -8911,6 +8911,32 @@
+ 	bool only_sta;
+ };
+ 
++/* The vdev of a connected station stays on the width it was started with. An
++ * AP that is wider now than it was then may send frames that this vdev cannot
++ * receive, so leave it: mac80211 takes keys and peer away first, then the
++ * vdev, and userspace connects again with the new width.
++ */
++static void
++ath10k_mac_leave_wider_ap_iter(void *data, u8 *mac, struct ieee80211_vif *vif)
++{
++	const struct ieee80211_chanctx_conf *ctx = data;
++	struct ath10k_vif *arvif = (void *)vif->drv_priv;
++	const struct cfg80211_chan_def *fw_def = &arvif->fw_def;
++
++	if (rcu_access_pointer(vif->bss_conf.chanctx_conf) != ctx)
++		return;
++
++	if (!arvif->is_up || !fw_def->chan ||
++	    ath10k_mac_chan_width_mhz(&ctx->def) <=
++	    ath10k_mac_chan_width_mhz(fw_def))
++		return;
++
++	ath10k_info(arvif->ar, "vdev %i runs %d MHz, the AP has %d MHz now: connecting again\n",
++		    arvif->vdev_id, ath10k_mac_chan_width_mhz(fw_def),
++		    ath10k_mac_chan_width_mhz(&ctx->def));
++	ieee80211_connection_loss(vif);
++}
++
+ static void
+ ath10k_mac_change_chanctx_cnt_iter(void *data, u8 *mac,
+ 				   struct ieee80211_vif *vif)
+@@ -8982,6 +9008,11 @@
+ 		 */
+ 		if (QCA_REV_WCN3990(ar) && arg.only_sta) {
+ 			ath10k_info(ar, "bandwidth changed, vdev kept\n");
++			ieee80211_iterate_active_interfaces_atomic(
++					hw,
++					ATH10K_ITER_NORMAL_FLAGS,
++					ath10k_mac_leave_wider_ap_iter,
++					ctx);
+ 			goto radar;
+ 		}
+ 
+-- 
+2.53.0
