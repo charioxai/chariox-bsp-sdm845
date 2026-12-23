@@ -1,0 +1,5 @@
+# SPDX-FileCopyrightText: Chariox contributors
+# SPDX-License-Identifier: GPL-2.0-only
+# Builds that wifi-module.sh may replace and keep for the way back.
+912e45214371a292e1dc67419444ee942ba18c28306dece397dd00cfd14574f8  ath10k_core.ko with patch 0001 only (installed 2026-12-23)
+b2f318270143c62545bf8563ba7cfb5f2ce6c45079bb21ba93b53e8e72b7c338  ath10k_core.ko with patches 0001 and 0002 (built 2026-12-23)

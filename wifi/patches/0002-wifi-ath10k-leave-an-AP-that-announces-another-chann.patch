@@ -1,0 +1,41 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chariox <noreply@chariox.com>
+Date: Wed, 23 Dec 2026 19:06:12 +0000
+Subject: [PATCH] wifi: ath10k: leave an AP that announces another channel on
+ WCN3990
+
+ath10k follows a channel switch announcement by taking the connected station
+vdev down and starting it on the new channel. That is the same order that
+makes the WCN3990 firmware assert when the bandwidth changes.
+
+Do not set CHANCTX_STA_CSA there. mac80211 then disconnects in the normal
+order (keys and peer first, then the vdev) and connects again on the new
+channel, at the price of a short gap.
+---
+ drivers/net/wireless/ath/ath10k/mac.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/net/wireless/ath/ath10k/mac.c b/drivers/net/wireless/ath/ath10k/mac.c
+index 622a240..3378f7a 100644
+--- a/drivers/net/wireless/ath/ath10k/mac.c
++++ b/drivers/net/wireless/ath/ath10k/mac.c
+@@ -10116,7 +10116,15 @@ int ath10k_mac_register(struct ath10k *ar)
+ 	ieee80211_hw_set(ar->hw, CONNECTION_MONITOR);
+ 	ieee80211_hw_set(ar->hw, SUPPORTS_PER_STA_GTK);
+ 	ieee80211_hw_set(ar->hw, WANT_MONITOR_VIF);
+-	ieee80211_hw_set(ar->hw, CHANCTX_STA_CSA);
++
++	/* Following an AP to another channel takes the connected station vdev
++	 * down, and on WCN3990 that makes the firmware assert and crash the
++	 * modem, as in ath10k_mac_op_change_chanctx(). Without this flag
++	 * mac80211 leaves such an AP in the normal way (keys and peer first)
++	 * and connects again on the new channel.
++	 */
++	if (!QCA_REV_WCN3990(ar))
++		ieee80211_hw_set(ar->hw, CHANCTX_STA_CSA);
+ 	ieee80211_hw_set(ar->hw, QUEUE_CONTROL);
+ 	ieee80211_hw_set(ar->hw, SUPPORTS_TX_FRAG);
+ 	ieee80211_hw_set(ar->hw, REPORTS_LOW_ACK);
+-- 
+2.53.0
+
