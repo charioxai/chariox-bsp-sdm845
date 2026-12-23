@@ -32,11 +32,20 @@ The way back needs no network and no other file:
 /var/lib/chariox-wifi-driver/kit/wifi-module.sh undo    # then restart the phone
 ```
 
-`install` keeps the driver that was there, with its checksum, in `/var/lib/chariox-wifi-driver/before`; `undo` checks it and puts it back. It accepts only the kernel's own driver or a build named in `replaces`. The kernel's own file is never touched. Symbol checksums are compared with the phone's own modules first.
+`install` keeps the driver that was there, with its checksum, in `/var/lib/chariox-wifi-driver/before`; `undo` checks it and puts it back. It accepts only the kernel's own driver or a build named in `replaces`. The kernel's own file is never touched. A power cut during `undo` leaves a module list that works; run `undo` again.
+
+A new kernel package keeps the name `6.12-sdm845` but not the symbol checksums, and a module in `updates` would still win: no Wi-Fi. `install` therefore writes `/etc/kernel/postinst.d/00-chariox-wifi-driver`. It takes the driver out when a kernel package is installed; the kernel's own one works after the next start. Build this one again for the new kernel.
+
+ Symbol checksums are compared with the phone's own modules first.
+
+## Not covered
+
+- Wi-Fi Direct, or a hotspot that shares the channel with the connection: a bandwidth change still takes the unit down and up as before and can crash the modem.
+- `tools/make-release.sh` packs the call-audio modules only. This driver is not in a release; build it with `build-module.sh`.
 
 ## Tests
 
-- `test/wifi-module-test.sh NEW BEFORE STOCK`: install, way back, damage and proof in a made-up root.
+- `test/wifi-module-test.sh NEW BEFORE STOCK`: install, way back, damage, power cuts in `undo`, a new kernel package and proof in a made-up root. It needs about 40 s.
 - The same steps across three starts of a virtual machine with the phone's kernel and no network: driver of today, new driver, driver of today again.
 - Simulated radio (mac80211_hwsim) with the phone's kernel, 3 kinds of channel announcement, 12 each. Before: the unit goes down while connected in 36 of 36. With the `0002` flag change: in 0 of 36, and the phone connects again each time, after at most 9 s.
 
