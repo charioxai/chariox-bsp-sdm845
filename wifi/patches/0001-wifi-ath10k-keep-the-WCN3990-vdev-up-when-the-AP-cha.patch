@@ -1,0 +1,200 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chariox <noreply@chariox.com>
+Date: Wed, 23 Dec 2026 19:06:12 +0000
+Subject: [PATCH] wifi: ath10k: keep the WCN3990 vdev up when the AP changes
+ its bandwidth
+
+When an AP changes its bandwidth, ath10k takes the connected station vdev
+down and up again. On WCN3990 the firmware asserts in _wlan_vdev_down() and
+takes the modem down with it, so a running call is lost too.
+
+The primary channel stays the same, so leave the vdev alone and only change
+the bandwidth of the peer, never wider than the vdev was started with. Do
+not offer 40 MHz on 2.4 GHz, where APs change between 20 and 40 MHz all the
+time.
+
+Also delete a group key by overwriting it with a junk value, as mainline
+does since commit 487e8a8c3421.
+---
+ drivers/net/wireless/ath/ath10k/core.h |  7 +++
+ drivers/net/wireless/ath/ath10k/mac.c  | 83 +++++++++++++++++++++++++-
+ 2 files changed, 87 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/net/wireless/ath/ath10k/core.h b/drivers/net/wireless/ath/ath10k/core.h
+index 85e16c9..ba4d233 100644
+--- a/drivers/net/wireless/ath/ath10k/core.h
++++ b/drivers/net/wireless/ath/ath10k/core.h
+@@ -641,6 +641,13 @@ struct ath10k_vif {
+ 	u32 rate_code[ATH10K_TID_MAX];
+ 	int rtscts[ATH10K_TID_MAX];
+ 	u32 tids_rst;
++#ifndef __GENKSYMS__
++	/* Channel the firmware runs this vdev on, protected by conf_mutex.
++	 * It can be wider than the channel context of a station vif, see
++	 * ath10k_mac_op_change_chanctx().
++	 */
++	struct cfg80211_chan_def fw_def;
++#endif
+ };
+ 
+ struct ath10k_vif_iter {
+diff --git a/drivers/net/wireless/ath/ath10k/mac.c b/drivers/net/wireless/ath/ath10k/mac.c
+index 6493731..622a240 100644
+--- a/drivers/net/wireless/ath/ath10k/mac.c
++++ b/drivers/net/wireless/ath/ath10k/mac.c
+@@ -14,6 +14,7 @@
+ #include <linux/acpi.h>
+ #include <linux/of.h>
+ #include <linux/bitfield.h>
++#include <linux/random.h>
+ 
+ #include "hif.h"
+ #include "core.h"
+@@ -288,8 +289,15 @@ static int ath10k_send_key(struct ath10k_vif *arvif,
+ 		key->flags |= IEEE80211_KEY_FLAG_GENERATE_IV;
+ 
+ 	if (cmd == DISABLE_KEY) {
+-		arg.key_cipher = ar->wmi_key_cipher[WMI_CIPHER_NONE];
+-		arg.key_data = NULL;
++		if (flags & WMI_KEY_GROUP) {
++			/* Not all hardware handles group-key deletion operation
++			 * correctly. Replace the key with a junk value to invalidate it.
++			 */
++			get_random_bytes(key->key, key->keylen);
++		} else {
++			arg.key_cipher = ar->wmi_key_cipher[WMI_CIPHER_NONE];
++			arg.key_data = NULL;
++		}
+ 	}
+ 
+ 	return ath10k_wmi_vdev_install_key(arvif->ar, &arg);
+@@ -1539,6 +1547,7 @@ static int ath10k_vdev_start_restart(struct ath10k_vif *arvif,
+ 		return ret;
+ 	}
+ 
++	arvif->fw_def = *chandef;
+ 	ar->num_started_vdevs++;
+ 	ath10k_recalc_radar_detection(ar);
+ 
+@@ -4996,6 +5005,18 @@ static void ath10k_mac_setup_ht_vht_cap(struct ath10k *ar)
+ 	if (ar->phy_capability & WHAL_WLAN_11G_CAPABILITY) {
+ 		band = &ar->mac.sbands[NL80211_BAND_2GHZ];
+ 		band->ht_cap = ht_cap;
++
++		/* The WCN3990 firmware asserts, and takes the modem down with
++		 * it, when an AP changes its bandwidth while we are connected.
++		 * On 2.4 GHz APs do that all the time (20/40 MHz coexistence),
++		 * so do not offer 40 MHz there. cfg80211's own switch for this
++		 * is lost here because the capabilities are set up again on
++		 * every start.
++		 */
++		if (QCA_REV_WCN3990(ar))
++			band->ht_cap.cap &= ~(IEEE80211_HT_CAP_SUP_WIDTH_20_40 |
++					      IEEE80211_HT_CAP_SGI_40 |
++					      IEEE80211_HT_CAP_DSSSCCK40);
+ 	}
+ 	if (ar->phy_capability & WHAL_WLAN_11A_CAPABILITY) {
+ 		band = &ar->mac.sbands[NL80211_BAND_5GHZ];
+@@ -6710,6 +6731,47 @@ unlock:
+ 	mutex_unlock(&arvif->ar->conf_mutex);
+ }
+ 
++static int ath10k_mac_chan_width_mhz(const struct cfg80211_chan_def *def)
++{
++	switch (def->width) {
++	case NL80211_CHAN_WIDTH_40:
++		return 40;
++	case NL80211_CHAN_WIDTH_80:
++		return 80;
++	case NL80211_CHAN_WIDTH_80P80:
++	case NL80211_CHAN_WIDTH_160:
++		return 160;
++	default:
++		return 20;
++	}
++}
++
++/* A station vdev stays on the channel it was started with when only the
++ * bandwidth of the AP changes. Never let the peer become wider than that.
++ */
++static void ath10k_mac_limit_peer_to_vdev(struct ath10k_vif *arvif,
++					  struct cfg80211_chan_def *def, u32 *bw)
++{
++	const struct cfg80211_chan_def *fw_def = &arvif->fw_def;
++	int fw_mhz;
++	u32 fw_bw;
++
++	if (!QCA_REV_WCN3990(arvif->ar) ||
++	    arvif->vdev_type != WMI_VDEV_TYPE_STA ||
++	    !fw_def->chan || fw_def->chan != def->chan)
++		return;
++
++	fw_mhz = ath10k_mac_chan_width_mhz(fw_def);
++	if (ath10k_mac_chan_width_mhz(def) > fw_mhz)
++		*def = *fw_def;
++
++	fw_bw = fw_mhz == 160 ? WMI_PEER_CHWIDTH_160MHZ :
++		fw_mhz == 80 ? WMI_PEER_CHWIDTH_80MHZ :
++		fw_mhz == 40 ? WMI_PEER_CHWIDTH_40MHZ :
++		WMI_PEER_CHWIDTH_20MHZ;
++	*bw = min(*bw, fw_bw);
++}
++
+ static void ath10k_sta_rc_update_wk(struct work_struct *wk)
+ {
+ 	struct ath10k *ar;
+@@ -6755,6 +6817,7 @@ static void ath10k_sta_rc_update_wk(struct work_struct *wk)
+ 	if (changed & IEEE80211_RC_BW_CHANGED) {
+ 		enum wmi_phy_mode mode;
+ 
++		ath10k_mac_limit_peer_to_vdev(arvif, &def, &bw);
+ 		mode = chan_to_phymode(&def);
+ 		ath10k_dbg(ar, ATH10K_DBG_STA, "mac update sta %pM peer bw %d phymode %d\n",
+ 			   sta->addr, bw, mode);
+@@ -8845,6 +8908,7 @@ struct ath10k_mac_change_chanctx_arg {
+ 	struct ieee80211_vif_chanctx_switch *vifs;
+ 	int n_vifs;
+ 	int next_vif;
++	bool only_sta;
+ };
+ 
+ static void
+@@ -8857,6 +8921,8 @@ ath10k_mac_change_chanctx_cnt_iter(void *data, u8 *mac,
+ 		return;
+ 
+ 	arg->n_vifs++;
++	if (vif->type != NL80211_IFTYPE_STATION || vif->p2p)
++		arg->only_sta = false;
+ }
+ 
+ static void
+@@ -8885,7 +8951,7 @@ ath10k_mac_op_change_chanctx(struct ieee80211_hw *hw,
+ 			     u32 changed)
+ {
+ 	struct ath10k *ar = hw->priv;
+-	struct ath10k_mac_change_chanctx_arg arg = { .ctx = ctx };
++	struct ath10k_mac_change_chanctx_arg arg = { .ctx = ctx, .only_sta = true };
+ 
+ 	mutex_lock(&ar->conf_mutex);
+ 
+@@ -8908,6 +8974,17 @@ ath10k_mac_op_change_chanctx(struct ieee80211_hw *hw,
+ 		if (arg.n_vifs == 0)
+ 			goto radar;
+ 
++		/* Taking a connected station vdev down for a new bandwidth
++		 * makes the WCN3990 firmware assert in _wlan_vdev_down() and
++		 * crashes the modem. The primary channel stays the same, so
++		 * leave the vdev alone: the bandwidth used towards the AP is
++		 * set per peer in ath10k_sta_rc_update_wk().
++		 */
++		if (QCA_REV_WCN3990(ar) && arg.only_sta) {
++			ath10k_info(ar, "bandwidth changed, vdev kept\n");
++			goto radar;
++		}
++
+ 		arg.vifs = kcalloc(arg.n_vifs, sizeof(arg.vifs[0]),
+ 				   GFP_KERNEL);
+ 		if (!arg.vifs)
+-- 
+2.53.0
+
