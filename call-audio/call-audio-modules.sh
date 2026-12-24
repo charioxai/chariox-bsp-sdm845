@@ -6,9 +6,10 @@
 #
 #   call-audio-modules.sh status          which set boot loads and which is loaded now
 #   call-audio-modules.sh install DIR     boot loads the modules of DIR from the next start (updates/ + depmod)
+#   call-audio-modules.sh back            boot loads the set again that the last install replaced
 #   call-audio-modules.sh remove          boot loads the stock modules again from the next start
 #
-# Both take effect at the next start of the phone; nothing loaded now is touched. The stock modules under
+# All take effect at the next start of the phone; nothing loaded now is touched. The stock modules under
 # /lib/modules/<release>/kernel are never changed, and no initramfs or boot image is rebuilt.
 #
 # install refuses, and changes nothing, unless the modules were built for exactly the running kernel: the same
@@ -30,6 +31,8 @@ REL=$(uname -r)
 BUILD=$(uname -v)
 STOCK=/lib/modules/$REL/kernel/sound/soc/qcom
 UPD=/lib/modules/$REL/updates/$UPD_NAME
+# The set the last install replaced. Not below /lib/modules: depmod would find each module twice.
+BEFORE=/var/lib/$UPD_NAME/before
 
 stock_file() { # name place
 	for f in "$STOCK/$2/$1.ko" "$STOCK/$2/$1.ko.xz" "$STOCK/$2/$1.ko.zst"; do
@@ -89,6 +92,46 @@ loaded_set() {
 	fi
 }
 
+# Makes the checked set in $1 the one the next start loads, and keeps the set it replaces for 'back'.
+put_in_place() {
+	src=$1
+	check_modules "$src"
+	if [ -d "$UPD" ] && (cd "$UPD" && sha256sum --quiet -c "$src/SHA256SUMS" >/dev/null 2>&1) && [ -x "$HOOK" ]; then
+		say "already installed: $UPD matches $src"
+		return 0
+	fi
+	# Staged beside its place and renamed into it: updates/ holds the whole set or nothing.
+	stage="${UPD:?}.new"
+	rm -rf "${stage:?}"
+	mkdir -p "$stage"
+	trap 'rm -rf "${stage:?}" "${BEFORE:?}.new"' EXIT
+	for entry in $MODULES; do cp "$src/${entry%%:*}.ko" "$stage/"; done
+	cp "$src/MANIFEST" "$src/SHA256SUMS" "$stage/"
+	kept=
+	if [ -d "$UPD" ] && (cd "$UPD" && sha256sum --quiet -c SHA256SUMS >/dev/null 2>&1); then
+		rm -rf "${BEFORE:?}.new"
+		mkdir -p "$BEFORE.new"
+		cp "$UPD"/* "$BEFORE.new/"
+		kept=1
+	fi
+	rm -rf "${UPD:?}"
+	mv "${stage:?}" "${UPD:?}"
+	if ! depmod "$REL"; then
+		rm -rf "${UPD:?}"
+		depmod "$REL" || true
+		die "depmod failed; the modules were taken out again and the phone keeps its stock sound modules"
+	fi
+	write_hook
+	if [ -n "$kept" ]; then
+		rm -rf "${BEFORE:?}"
+		mv "${BEFORE:?}.new" "${BEFORE:?}"
+	fi
+	trap - EXIT
+	say "installed $(manifest "$UPD" patches) to $UPD; they load at the next start of the phone ('remove' undoes it)"
+	[ ! -d "$BEFORE" ] || say "'back' brings back $(manifest "$BEFORE" patches)"
+	say "kernel-upgrade guard: $HOOK"
+}
+
 case "${1:-status}" in
 status)
 	say "kernel $REL ($BUILD)"
@@ -99,29 +142,11 @@ status)
 install)
 	src=${2:?usage: call-audio-modules.sh install DIR}
 	src=$(cd "$src" && pwd)
-	check_modules "$src"
-	if [ -d "$UPD" ] && (cd "$UPD" && sha256sum --quiet -c "$src/SHA256SUMS" >/dev/null 2>&1) && [ -x "$HOOK" ]; then
-		say "already installed: $UPD matches $src"
-		exit 0
-	fi
-	# Staged beside its place and renamed into it: updates/ holds the whole set or nothing.
-	stage="${UPD:?}.new"
-	rm -rf "${stage:?}"
-	mkdir -p "$stage"
-	trap 'rm -rf "${stage:?}"' EXIT
-	for entry in $MODULES; do cp "$src/${entry%%:*}.ko" "$stage/"; done
-	cp "$src/MANIFEST" "$src/SHA256SUMS" "$stage/"
-	rm -rf "${UPD:?}"
-	mv "${stage:?}" "${UPD:?}"
-	trap - EXIT
-	if ! depmod "$REL"; then
-		rm -rf "${UPD:?}"
-		depmod "$REL" || true
-		die "depmod failed; the modules were taken out again and the phone keeps its stock sound modules"
-	fi
-	write_hook
-	say "installed $(manifest "$UPD" patches) to $UPD; they load at the next start of the phone ('remove' undoes it)"
-	say "kernel-upgrade guard: $HOOK"
+	put_in_place "$src"
+	;;
+back)
+	[ -d "$BEFORE" ] || die "no earlier set is kept in $BEFORE; 'remove' brings the stock sound modules back. Nothing was changed"
+	put_in_place "$BEFORE"
 	;;
 remove)
 	rm -rf "${UPD:?}"
@@ -130,6 +155,6 @@ remove)
 	say "removed $UPD; the next start loads the stock sound modules"
 	;;
 *)
-	die "usage: $0 status | install DIR | remove"
+	die "usage: $0 status | install DIR | back | remove"
 	;;
 esac
