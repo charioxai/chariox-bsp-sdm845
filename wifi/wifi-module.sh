@@ -50,6 +50,7 @@ Before=systemd-udev-trigger.service systemd-modules-load.service sysinit.target
 ConditionPathExists=/var/lib/chariox-wifi-driver/trial
 [Service]
 Type=oneshot
+RemainAfterExit=yes
 ExecStart=/var/lib/chariox-wifi-driver/kit/wifi-module.sh trial-start
 [Install]
 WantedBy=sysinit.target
@@ -165,7 +166,8 @@ undo)
 	trial_off; for m in $ALL; do C=$(used $m); echo "$m after the next start: $C $(sum "$C")"; done
 	echo "UNDONE; works after the next start" ;;
 trial-start)
-	n=$(($(cat "$TRIAL")+1)); echo $n > "$TRIAL"; sync; note "start $n of the trial"
+	B=$(cat "$R/proc/sys/kernel/random/boot_id"); read -r n b < "$TRIAL"; [ -z "$B" ] || [ "$b" != "$B" ] || exit 0 # systemd may start this unit again in the same start of the phone
+	n=$((n+1)); echo "$n $B" > "$TRIAL"; sync; note "start $n of the trial"
 	[ $n -lt 3 ] || { note "two starts came to no decision: going back before the modules load"; note "$("$0" undo 2>&1 | tail -n 1)"; } ;;
 trial-watch)
 	good=0; none=0; left=; before=; why=

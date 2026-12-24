@@ -39,10 +39,11 @@ exit 0"
 export PATH="$D/bin:$PATH"; iwtext 0x19ad "" HT20/HT40; : > "$D/link"; : > "$D/addr"; : > "$D/calls"; : > "$D/dmesg"; : > "$D/on-return"; : > "$D/join"; : > "$D/later"; : > "$D/modems"
 bands() { iw phy | awk '/Band 2/{b=1} b && /Capabilities|HT20/{sub(/^[ \t]+/,""); print}'; }
 OTHERS="chariox_modem_guard.ko chariox-call-audio/q6adm.ko"
+boot() { mkdir -p "$R/proc/sys/kernel/random"; echo "$1" > "$R/proc/sys/kernel/random/boot_id"; }
 new() { # a phone with the kernel's own Wi-Fi, and other modules of ours in updates
 	rm -rf "$R"; mkdir -p "$R/usr/lib"; [ -n "${PLAIN:-}" ] || ln -s usr/lib "$R/lib"; A=$L/kernel/drivers/net/wireless/ath; mkdir -p "$A/ath10k" "$L/kernel/net/mac80211" "$R/boot"
 	cp "$STOCK"/ath10k_{core,snoc}.ko "$A/ath10k/"; cp "$STOCK/ath.ko" "$A/"; cp "$STOCK/mac80211.ko" "$L/kernel/net/mac80211/"; cp "$STOCK"/{cfg80211,libarc4,rfkill}.ko "$L/kernel/net/"; touch "$L"/modules.{order,builtin,builtin.modinfo}
-	[ -n "${PLAIN:-}" ] || { mkdir -p "$U/chariox-call-audio"; for o in $OTHERS; do cp "$STOCK/rfkill.ko" "$U/$o"; done; }; depmod -b "$R/" $K; }
+	[ -n "${PLAIN:-}" ] || { mkdir -p "$U/chariox-call-audio"; for o in $OTHERS; do cp "$STOCK/rfkill.ko" "$U/$o"; done; }; boot first; depmod -b "$R/" $K; }
 phone() { new; mkdir -p "$V"; cp "$BEFORE" "$U/ath10k_core.ko"; bands > "$V/5ghz-before"; depmod -b "$R/" $K; }  # as the phone is today
 W="env SYS=$D/sys ROOT=$R $NEW/wifi-module.sh"; BACK="env SYS=$D/sys ROOT=$R $V/kit/wifi-module.sh"
 state() { # what the next start loads, and whether everything else is as it was
@@ -121,5 +122,6 @@ trial "$(printf 'nomodem\\n%.0s' $(seq 11))$ON"; : > "$D/addr"; t "restarting on
 trial "$(printf 'nomodem\\n%.0s' $(seq 13))$ON$ON"; echo "[   99.2] $CR" > "$D/on-return"; t "the modem crashed when the phone left" $BACK trial-watch; goes  # the 12 looks before leaving do not count for the restart
 trial "$(printf 'fails\\n%.0s' $(seq 40))"; : > "$D/addr"; t "restarting once" $BACK trial-watch; goes; t "^1$" grep -c "does not answer" "$V/trial.log"
 trial ""; : > "$D/addr"; echo x >> "$V/before/ath10k_core.ko"; t "NOT TAKEN BACK, no restart" $BACK trial-watch; is new new; t "No such file" ls "$D/systemctl.log"
-phone; t "INSTALLED; works" $W install; t "start 1" $BACK trial-start; t "start 2" $BACK trial-start; is new new; t "going back before the modules load" $BACK trial-start; is stock before; t "^0$" units
+phone; boot a; t "INSTALLED; works" $W install; t "start 1" $BACK trial-start; $BACK trial-start; $BACK trial-start; is new new; t "^1$" grep -c "start [0-9]" "$V/trial.log"  # systemd started the unit three times in one start of the phone
+boot b; t "start 2" $BACK trial-start; $BACK trial-start; is new new; t "^2$" grep -c "start [0-9]" "$V/trial.log"; boot c; t "going back before the modules load" $BACK trial-start; is stock before; t "^0$" units
 echo "$((n-bad))/$n PASS"; [ $bad = 0 ]
