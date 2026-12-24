@@ -67,13 +67,17 @@ EOF
 trial_off() { rm -f "$TRIAL" "$UNITS"/sysinit.target.wants/chariox-wifi-trial-start.service "$UNITS"/multi-user.target.wants/chariox-wifi-trial.service "$UNITS"/chariox-wifi-trial-start.service "$UNITS"/chariox-wifi-trial.service; sync; }
 note() { echo "$*"; echo "$(date -u +%FT%TZ) $*" >> "$V/trial.log"; sync; }
 wifi() { iw dev wlan0 link 2>/dev/null | grep -q '^Connected' && ip -4 addr show dev wlan0 2>/dev/null | grep -q ' inet '; }
-call() { # 0: a call is on, 1: none, 2: ModemManager does not answer, so nobody knows
+call() { # 0: a call is on, 1: none, 2: ModemManager does not answer, so nobody knows, 3: it answers and sees no modem
 	command -v mmcli > /dev/null || return 1
-	X=$(timeout 20 mmcli -m any --voice-list-calls 2>/dev/null) || return 2
-	echo "$X" | grep -qE '\((active|dialing|ringing-in|ringing-out|held|waiting)\)'; }
-no_call() { call; [ $? = 1 ]; }
-crashes() { X=$(dmesg) && echo "$X" | grep -cE 'remoteproc.*(crash detected|fatal error)|ath10k.*firmware crashed'; } # prints nothing when the kernel's log cannot be read
-leave() { nmcli device disconnect wlan0 > /dev/null 2>&1 && { nmcli -w 60 device connect wlan0 > /dev/null 2>&1; true; }; }
+	X=$(timeout 20 mmcli -m any --voice-list-calls 2>/dev/null) || { timeout 20 mmcli -L 2>/dev/null | grep -q '^No modems were found' && return 3; return 2; }
+	echo "$X" | grep '/Call/' | grep -qv '(terminated)'; }
+gone=0
+no_call() { # a modem that crashed and stays away ends every call; one minute of looks, because ModemManager needs time to find a modem
+	call; A=$?; if [ $A = 3 ]; then gone=$((gone+1)); [ $gone -ge 12 ]; else gone=0; [ $A = 1 ]; fi; }
+crash() { X=$(dmesg) || return 1; echo "$X" | grep -E 'remoteproc.*(crash detected|fatal error)|ath10k.*firmware crashed' | tail -n 1; } # the last one, with its time; the kernel's log drops old lines, so a count says nothing
+leave() { # starts the connection in use anew: leaves the access point and joins again; when that fails NetworkManager goes on trying
+	C=$(nmcli -g GENERAL.CON-UUID device show wlan0 2>/dev/null) && [ -n "$C" ] || return 1
+	nmcli -w 60 connection up uuid "$C" ifname wlan0 > /dev/null 2>&1 || ! wifi; }
 guard() { # a new kernel package keeps the name $K but not the symbol checksums, and updates/ would still win: no Wi-Fi
 	mkdir -p "${HOOK%/*}" && cat > "$HOOK.new" <<EOF && chmod 755 "$HOOK.new" && mv "$HOOK.new" "$HOOK" && sync
 #!/bin/sh
@@ -164,22 +168,25 @@ trial-start)
 	n=$(($(cat "$TRIAL")+1)); echo $n > "$TRIAL"; sync; note "start $n of the trial"
 	[ $n -lt 3 ] || { note "two starts came to no decision: going back before the modules load"; note "$("$0" undo 2>&1 | tail -n 1)"; } ;;
 trial-watch)
-	good=0; none=0; left=; why="no Wi-Fi for 5 minutes"
+	good=0; none=0; left=; before=; why=
 	while [ $none -lt "${TRIAL_LOOKS:-60}" ]; do
-		if wifi; then good=$((good+1)); else good=0; none=$((none+1)); fi
+		if wifi; then good=$((good+1)); else good=0; none=$((none+1)); why="no Wi-Fi for 5 minutes"; fi
 		if [ $good -ge 12 ] && [ -n "$left" ]; then
-			now=$(crashes); [ "${now:-999}" -le "$left" ] || { why="the modem crashed when the phone left its access point"; break; }
+			now=$(crash) || { why="the kernel's log cannot be read"; break; }
+			[ -z "$now" ] || [ "$now" = "$before" ] || { why="the modem crashed when the phone left its access point"; break; }
 			P=$("$0" proof 2>&1) || { why=$(echo "$P" | tail -n 1); break; }
 			note "Wi-Fi came back after leaving the access point. $(echo "$P" | tail -n 1)"; trial_off; note "TRIAL GOOD, the modules stay"; exit 0
 		elif [ $good -ge 12 ] && no_call; then
-			before=$(crashes)
-			if [ -n "$before" ] && leave; then left=$before; good=0; none=0; note "left the access point once, no call was on"; else none=$((none+1)); fi
+			if before=$(crash) && leave; then left=1; good=0; none=0; note "left the access point once, no call was on"
+			else none=$((none+1)); why="the phone could not leave its access point, or the kernel's log cannot be read"; fi
 		fi
 		sleep 5
 	done
 	note "$why: going back"
 	X=$("$0" undo 2>&1) || { note "NOT TAKEN BACK, no restart: $(echo "$X" | tail -n 1)"; exit 1; }
-	note "$(echo "$X" | tail -n 1)"; until no_call; do sleep 10; done; note "restarting once"; systemctl reboot ;;
+	note "$(echo "$X" | tail -n 1)"; said=
+	until no_call; do [ $A != 2 ] || [ -n "$said" ] || { said=1; note "ModemManager does not answer, so a call may be on: the restart waits"; }; sleep 10; done
+	note "restarting once"; systemctl reboot ;;
 proof)
 	for m in $ALL; do
 		L=$(od -An -v -tx1 "$S/module/$m/notes/.note.gnu.build-id" 2>/dev/null | tr -d ' \n'); [ -n "$L" ] || die "$m is not loaded"

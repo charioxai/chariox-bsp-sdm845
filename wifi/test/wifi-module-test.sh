@@ -15,23 +15,28 @@ used() { modinfo -b "$R/" -k $K -F filename "$1"; }
 iwtext() { printf 'Wiphy phy0\n\tBand 1:\n\t\tCapabilities: %s\n\t\t\tHT20%s\n\t\tFrequencies:\n\tBand 2:\n\t\tCapabilities: 0x19ef\n\t\t\t%s\n\t\tVHT Capabilities (0x339071b2):\n' "$1" "$2" "$3" > "$D/iw.txt"; }
 mkdir "$D/bin" "$D/cut"; p() { cat > "$D/bin/$1"; chmod +x "$D/bin/$1"; }
 p iw <<< "#!/bin/sh
-if [ \"\$1\" = dev ]; then cat $D/link; else cat $D/iw.txt; fi"
+if [ \"\$1\" = dev ] && [ -s $D/later ]; then sed -i 1d $D/later; elif [ \"\$1\" = dev ]; then cat $D/link; else cat $D/iw.txt; fi"
 p ip <<< "#!/bin/sh
 cat $D/addr"
 p systemctl <<< "#!/bin/sh
 echo \"\$*\" >> $D/systemctl.log"
 p mmcli <<< "#!/bin/sh
+[ \"\$1\" != -L ] || { cat $D/modems; exit 0; }
+echo '    /org/freedesktop/ModemManager1/Modem/0 [x] y' > $D/modems
 [ -s $D/calls ] || { echo 'No calls were found'; exit 0; }
-c=\$(head -n 1 $D/calls); sed -i 1d $D/calls; [ \"\$c\" != fails ] || exit 1; echo \"\$c\""
+c=\$(head -n 1 $D/calls); sed -i 1d $D/calls; [ \"\$c\" != fails ] || exit 1; [ \"\$c\" != nomodem ] || { echo 'No modems were found' > $D/modems; exit 1; }; echo \"\$c\""
 p nmcli <<< "#!/bin/sh
-echo \"\$*\" >> $D/nmcli.log; case \"\$*\" in *'device connect'*) cat $D/on-return >> $D/dmesg;; esac"
+# join again: at once, later (by itself, after the command failed), never, or refused (it never left)
+echo \"\$*\" >> $D/nmcli.log; case \"\$*\" in *' show '*) echo home-uuid; exit;; esac
+[ ! -s $D/on-return ] || cp $D/on-return $D/dmesg
+case \$(cat $D/join) in later) seq 5 > $D/later; exit 4;; never) : > $D/link; exit 4;; refused) exit 4;; esac"
 p dmesg <<< "#!/bin/sh
 cat $D/dmesg"
 p lsinitramfs <<< "#!/bin/sh
 cat $D/initrd"
 p sleep <<< "#!/bin/sh
 exit 0"
-export PATH="$D/bin:$PATH"; iwtext 0x19ad "" HT20/HT40; : > "$D/link"; : > "$D/addr"; : > "$D/calls"; : > "$D/dmesg"; : > "$D/on-return"
+export PATH="$D/bin:$PATH"; iwtext 0x19ad "" HT20/HT40; : > "$D/link"; : > "$D/addr"; : > "$D/calls"; : > "$D/dmesg"; : > "$D/on-return"; : > "$D/join"; : > "$D/later"; : > "$D/modems"
 bands() { iw phy | awk '/Band 2/{b=1} b && /Capabilities|HT20/{sub(/^[ \t]+/,""); print}'; }
 OTHERS="chariox_modem_guard.ko chariox-call-audio/q6adm.ko"
 new() { # a phone with the kernel's own Wi-Fi, and other modules of ours in updates
@@ -93,16 +98,27 @@ runs "$(id mac80211)" "$(id ath10k_core)"; t "PROOF GOOD" $W proof; iwtext 0x19a
 echo "== the early start image"
 phone; echo x > "$R/boot/initrd.img-$K"; : > "$D/initrd"; t "early start image could not be read" $W install; echo usr/lib/modules/x/mac80211.ko > "$D/initrd"; t "mac80211 is in the early start image" $W install; echo usr/lib/x.ko > "$D/initrd"; t "INSTALLED; works" $W install
 echo "== the trial start"
-trial() { phone; $W install > /dev/null; $BACK trial-start > /dev/null; rm -f "$D/systemctl.log" "$D/nmcli.log"; echo "Connected to X" > "$D/link"; echo "    inet x" > "$D/addr"; : > "$D/dmesg"; : > "$D/on-return"; printf "$1" > "$D/calls"; }
+trial() { phone; $W install > /dev/null; $BACK trial-start > /dev/null; rm -f "$D/systemctl.log" "$D/nmcli.log"; echo "Connected to X" > "$D/link"; echo "    inet x" > "$D/addr"; : > "$D/dmesg"; : > "$D/on-return"; : > "$D/join"; : > "$D/later"; printf "$1" > "$D/calls"; }
 stays() { is new new; t "^0$" units; t "No such file" ls "$D/systemctl.log"; }
 goes() { is stock before; t "^0$" units; t "^reboot$" cat "$D/systemctl.log"; t "^0$" sh -c "wc -l < $D/calls"; }
-ON='Call/1 incoming (active)\n'
-trial ""; t "TRIAL GOOD" $BACK trial-watch; stays; t "PROOF GOOD" cat "$V/trial.log"; t "^device disconnect wlan0 -w 60 device connect wlan0 $" eval 'tr "\n" " " < "$D/nmcli.log"'
+ON='    /org/freedesktop/ModemManager1/Call/1 incoming (active)\n'
+trial ""; t "TRIAL GOOD" $BACK trial-watch; stays; t "PROOF GOOD" cat "$V/trial.log"; t "^-g GENERAL.CON-UUID device show wlan0 -w 60 connection up uuid home-uuid ifname wlan0 $" eval 'tr "\n" " " < "$D/nmcli.log"'
 trial "fails\n$ON$ON"; t "TRIAL GOOD" $BACK trial-watch; stays; t "^0$" sh -c "wc -l < $D/calls"; t "^2$" sh -c "wc -l < $D/nmcli.log"
-trial ""; echo "remoteproc remoteproc2: crash detected in 4080000.remoteproc: type fatal error" > "$D/dmesg"; t "TRIAL GOOD" $BACK trial-watch; stays
-trial ""; echo "remoteproc remoteproc2: crash detected in 4080000.remoteproc: type fatal error" > "$D/on-return"; t "the modem crashed when the phone left" $BACK trial-watch; goes
+trial "/Call/1 incoming (terminated)\n"; t "TRIAL GOOD" $BACK trial-watch; stays
+trial "$(printf '/Call/1 outgoing (unknown)\\n%.0s' 1 2 3)"; t "TRIAL GOOD" $BACK trial-watch; stays; t "^0$" sh -c "wc -l < $D/calls"
+trial ""; echo later > "$D/join"; t "TRIAL GOOD" $BACK trial-watch; stays; t "^2$" sh -c "wc -l < $D/nmcli.log"
+trial ""; echo never > "$D/join"; t "no Wi-Fi for 5 minutes: going back" $BACK trial-watch; goes
+trial ""; echo refused > "$D/join"; t "could not leave its access point.*going back" $BACK trial-watch; goes
+CR="remoteproc remoteproc2: crash detected in 4080000.remoteproc: type fatal error"
+trial ""; echo "[   12.1] $CR" > "$D/dmesg"; t "TRIAL GOOD" $BACK trial-watch; stays
+trial ""; echo "[   12.1] $CR" > "$D/dmesg"; echo "[   99.2] $CR" > "$D/on-return"; t "the modem crashed when the phone left" $BACK trial-watch; goes  # the old line has left the log
+trial ""; echo "[   99.2] $CR" > "$D/on-return"; t "the modem crashed when the phone left" $BACK trial-watch; goes
 trial ""; iwtext 0x19ef /HT40 HT20/HT40; t "NOT GOOD.*going back" $BACK trial-watch; goes; iwtext 0x19ad "" HT20/HT40
 trial "fails\n$ON${ON}fails\n"; : > "$D/addr"; t "restarting once" $BACK trial-watch; t "no Wi-Fi for 5 minutes: going back" cat "$V/trial.log"; goes; t "No such file" ls "$D/nmcli.log"
+echo "== the modem is gone, or ModemManager does not answer"
+trial "$(printf 'nomodem\\n%.0s' $(seq 12))"; : > "$D/addr"; t "restarting once" $BACK trial-watch; goes; t "^0$" grep -c "does not answer" "$V/trial.log"
+trial "$(printf 'nomodem\\n%.0s' $(seq 11))$ON"; : > "$D/addr"; t "restarting once" $BACK trial-watch; goes  # 11 looks are not enough: a call that shows up then is waited for
+trial "$(printf 'fails\\n%.0s' $(seq 40))"; : > "$D/addr"; t "restarting once" $BACK trial-watch; goes; t "^1$" grep -c "does not answer" "$V/trial.log"
 trial ""; : > "$D/addr"; echo x >> "$V/before/ath10k_core.ko"; t "NOT TAKEN BACK, no restart" $BACK trial-watch; is new new; t "No such file" ls "$D/systemctl.log"
 phone; t "INSTALLED; works" $W install; t "start 1" $BACK trial-start; t "start 2" $BACK trial-start; is new new; t "going back before the modules load" $BACK trial-start; is stock before; t "^0$" units
 echo "$((n-bad))/$n PASS"; [ $bad = 0 ]
