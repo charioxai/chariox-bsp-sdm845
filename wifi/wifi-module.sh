@@ -177,14 +177,14 @@ trial-watch)
 			P=$("$0" proof 2>&1) || { why=$(echo "$P" | tail -n 1); break; }
 			note "Wi-Fi came back after leaving the access point. $(echo "$P" | tail -n 1)"; trial_off; note "TRIAL GOOD, the modules stay"; exit 0
 		elif [ $good -ge 12 ] && no_call; then
-			if before=$(crash) && leave; then left=1; good=0; none=0; note "left the access point once, no call was on"
+			if before=$(crash) && leave; then left=1; good=0; none=0; note "left the access point once, no call was on"; [ -z "$before" ] || note "the modem had crashed before that already: $before"
 			else none=$((none+1)); why="the phone could not leave its access point, or the kernel's log cannot be read"; fi
 		fi
 		sleep 5
 	done
 	note "$why: going back"
 	X=$("$0" undo 2>&1) || { note "NOT TAKEN BACK, no restart: $(echo "$X" | tail -n 1)"; exit 1; }
-	note "$(echo "$X" | tail -n 1)"; said=
+	note "$(echo "$X" | tail -n 1)"; said=; gone=0 # the looks from before leaving say nothing about now
 	until no_call; do [ $A != 2 ] || [ -n "$said" ] || { said=1; note "ModemManager does not answer, so a call may be on: the restart waits"; }; sleep 10; done
 	note "restarting once"; systemctl reboot ;;
 proof)

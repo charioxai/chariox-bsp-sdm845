@@ -110,7 +110,7 @@ trial ""; echo later > "$D/join"; t "TRIAL GOOD" $BACK trial-watch; stays; t "^2
 trial ""; echo never > "$D/join"; t "no Wi-Fi for 5 minutes: going back" $BACK trial-watch; goes
 trial ""; echo refused > "$D/join"; t "could not leave its access point.*going back" $BACK trial-watch; goes
 CR="remoteproc remoteproc2: crash detected in 4080000.remoteproc: type fatal error"
-trial ""; echo "[   12.1] $CR" > "$D/dmesg"; t "TRIAL GOOD" $BACK trial-watch; stays
+trial ""; echo "[   12.1] $CR" > "$D/dmesg"; t "TRIAL GOOD" $BACK trial-watch; stays; t "crashed before that already: .*12.1" cat "$V/trial.log"
 trial ""; echo "[   12.1] $CR" > "$D/dmesg"; echo "[   99.2] $CR" > "$D/on-return"; t "the modem crashed when the phone left" $BACK trial-watch; goes  # the old line has left the log
 trial ""; echo "[   99.2] $CR" > "$D/on-return"; t "the modem crashed when the phone left" $BACK trial-watch; goes
 trial ""; iwtext 0x19ef /HT40 HT20/HT40; t "NOT GOOD.*going back" $BACK trial-watch; goes; iwtext 0x19ad "" HT20/HT40
@@ -118,6 +118,7 @@ trial "fails\n$ON${ON}fails\n"; : > "$D/addr"; t "restarting once" $BACK trial-w
 echo "== the modem is gone, or ModemManager does not answer"
 trial "$(printf 'nomodem\\n%.0s' $(seq 12))"; : > "$D/addr"; t "restarting once" $BACK trial-watch; goes; t "^0$" grep -c "does not answer" "$V/trial.log"
 trial "$(printf 'nomodem\\n%.0s' $(seq 11))$ON"; : > "$D/addr"; t "restarting once" $BACK trial-watch; goes  # 11 looks are not enough: a call that shows up then is waited for
+trial "$(printf 'nomodem\\n%.0s' $(seq 13))$ON$ON"; echo "[   99.2] $CR" > "$D/on-return"; t "the modem crashed when the phone left" $BACK trial-watch; goes  # the 12 looks before leaving do not count for the restart
 trial "$(printf 'fails\\n%.0s' $(seq 40))"; : > "$D/addr"; t "restarting once" $BACK trial-watch; goes; t "^1$" grep -c "does not answer" "$V/trial.log"
 trial ""; : > "$D/addr"; echo x >> "$V/before/ath10k_core.ko"; t "NOT TAKEN BACK, no restart" $BACK trial-watch; is new new; t "No such file" ls "$D/systemctl.log"
 phone; t "INSTALLED; works" $W install; t "start 1" $BACK trial-start; t "start 2" $BACK trial-start; is new new; t "going back before the modules load" $BACK trial-start; is stock before; t "^0$" units
