@@ -11,32 +11,35 @@ Test only: beacons as the AP in the README sends them, whole ones without VHT, a
  		REG_RULE(5745 - 10, 5825 + 10, 40, 0, 30, 0),
  		REG_RULE(5855 - 10, 5925 + 10, 40, 0, 33, 0),
  		REG_RULE(5955 - 10, 7125 + 10, 320, 0, 33, 0),
-@@ -2223,6 +2223,40 @@
+@@ -2223,6 +2223,43 @@
  	dev_kfree_skb(skb);
  }
  
-+static int bcn_short;	/* so many next beacons lack the last byte of the extended capabilities, whose length still counts it */
-+module_param(bcn_short, int, 0644);
++static int bcn_early;	/* in so many next beacons the VHT elements start one byte too early, over the last byte of the extended capabilities */
++module_param(bcn_early, int, 0644);
 +static int bcn_novht;	/* so many next beacons are whole and have no VHT elements */
 +module_param(bcn_novht, int, 0644);
 +
 +static void test_change_beacon(struct sk_buff *skb)
 +{
 +	struct ieee80211_mgmt *mgmt = (void *)skb->data;
-+	u8 *e = mgmt->u.beacon.variable, *end = skb_tail_pointer(skb);
-+	bool is_short = bcn_short > 0, novht = !is_short && bcn_novht > 0;
++	u8 *e = mgmt->u.beacon.variable, *end = skb_tail_pointer(skb), *vht = NULL;
++	bool early = bcn_early > 0, novht = !early && bcn_novht > 0;
 +
-+	if (is_short)
-+		bcn_short--;
++	if (early)
++		bcn_early--;
 +	if (novht)
 +		bcn_novht--;
 +	while (end - e >= 2 && end - e >= 2 + e[1]) {
 +		u8 *next = e + 2 + e[1];
 +
-+		if (is_short && e[0] == WLAN_EID_EXT_CAPABILITY && e[1]) {
-+			memmove(next - 1, next, end - next);
-+			end--;
-+			break;
++		if (early && e[0] == WLAN_EID_EXT_CAPABILITY &&
++		    next < end && next[0] == WLAN_EID_VHT_CAPABILITY)
++			vht = next;
++		if (vht && e[0] == WLAN_EID_VHT_OPERATION) {
++			/* the byte behind them stays as it was */
++			memmove(vht - 1, vht, next - vht);
++			return;
 +		}
 +		if (novht && (e[0] == WLAN_EID_VHT_CAPABILITY ||
 +			      e[0] == WLAN_EID_VHT_OPERATION)) {
@@ -52,7 +55,7 @@ Test only: beacons as the AP in the README sends them, whole ones without VHT, a
  static void __mac80211_hwsim_beacon_tx(struct ieee80211_bss_conf *link_conf,
  				       struct mac80211_hwsim_data *data,
  				       struct ieee80211_hw *hw,
-@@ -2253,6 +2287,8 @@
+@@ -2253,6 +2290,8 @@
  		bitrate = txrate->bitrate;
  
  	mgmt = (struct ieee80211_mgmt *) skb->data;

@@ -4,10 +4,10 @@ Date: Thu, 24 Dec 2026 16:30:00 +0000
 Subject: [PATCH] wifi: mac80211: do not leave an AP because of a damaged
  beacon
 
-An AP sent beacons whose extended capabilities element is one byte shorter
-than its length says. Everything after it is read one byte off: the VHT
-elements, which are in the frame, are not found, and the parser notes that
-the last element does not end with the frame. mac80211 took the missing
+An AP sent beacons in which the VHT elements start one byte too early, in
+the place of the last byte of the extended capabilities. They are read one
+byte off and not found, and the parser notes that the last element does not
+end with the frame. mac80211 took the missing
 elements for a change from VHT to HT and disconnected at the first such
 beacon.
 
