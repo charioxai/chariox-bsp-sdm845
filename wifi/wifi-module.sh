@@ -6,8 +6,9 @@
 # install  puts the patched ath10k_core.ko and mac80211.ko into /lib/modules/6.12-sdm845/updates. What was there before,
 #          and this folder, are kept in /var/lib/chariox-wifi-driver, so the way back needs no network:
 #              /var/lib/chariox-wifi-driver/kit/wifi-module.sh undo      then restart the phone
-#          The next start is a trial. Wi-Fi for one minute ends it; without that 5 minutes after the start, the phone goes back
-#          and restarts once by itself.
+#          The next start is a trial: Wi-Fi for one minute, then the phone leaves its access point once while no call is on
+#          (only that uses the new key code) and must have Wi-Fi for another minute, without a crash of the modem and with a
+#          good proof. Otherwise, or after 5 minutes without Wi-Fi, the phone goes back and restarts once by itself.
 #          After two starts that never got so far, the third one goes back before the modules load.
 #          A new kernel package takes the modules out again (hook in /etc/kernel/postinst.d): they fit one package only.
 # undo     puts the kept modules back; where there was none, the kernel's own one is used again.
@@ -66,7 +67,13 @@ EOF
 trial_off() { rm -f "$TRIAL" "$UNITS"/sysinit.target.wants/chariox-wifi-trial-start.service "$UNITS"/multi-user.target.wants/chariox-wifi-trial.service "$UNITS"/chariox-wifi-trial-start.service "$UNITS"/chariox-wifi-trial.service; sync; }
 note() { echo "$*"; echo "$(date -u +%FT%TZ) $*" >> "$V/trial.log"; sync; }
 wifi() { iw dev wlan0 link 2>/dev/null | grep -q '^Connected' && ip -4 addr show dev wlan0 2>/dev/null | grep -q ' inet '; }
-call() { command -v mmcli > /dev/null && timeout 20 mmcli -m any --voice-list-calls 2>/dev/null | grep -qE '\((active|dialing|ringing-in|ringing-out|held|waiting)\)'; }
+call() { # 0: a call is on, 1: none, 2: ModemManager does not answer, so nobody knows
+	command -v mmcli > /dev/null || return 1
+	X=$(timeout 20 mmcli -m any --voice-list-calls 2>/dev/null) || return 2
+	echo "$X" | grep -qE '\((active|dialing|ringing-in|ringing-out|held|waiting)\)'; }
+no_call() { call; [ $? = 1 ]; }
+crashes() { X=$(dmesg) && echo "$X" | grep -cE 'remoteproc.*(crash detected|fatal error)|ath10k.*firmware crashed'; } # prints nothing when the kernel's log cannot be read
+leave() { nmcli device disconnect wlan0 > /dev/null 2>&1 && { nmcli -w 60 device connect wlan0 > /dev/null 2>&1; true; }; }
 guard() { # a new kernel package keeps the name $K but not the symbol checksums, and updates/ would still win: no Wi-Fi
 	mkdir -p "${HOOK%/*}" && cat > "$HOOK.new" <<EOF && chmod 755 "$HOOK.new" && mv "$HOOK.new" "$HOOK" && sync
 #!/bin/sh
@@ -97,7 +104,8 @@ fits() {
 early() { # a module in the early start image would win over the updates folder
 	I=$R/boot/initrd.img-$K
 	[ -f "$I" ] && command -v lsinitramfs >/dev/null || { echo "NOTE: early start image not read"; return; }
-	for m in $ALL; do ! lsinitramfs "$I" | grep -q "/$m\.ko" || die "$m is in the early start image, look first"; done
+	L=$(lsinitramfs "$I") && [ -n "$L" ] || die "the early start image could not be read"
+	for m in $ALL; do ! echo "$L" | grep -q "/$m\.ko" || die "$m is in the early start image, look first"; done
 	echo "not in the early start image"; }
 
 case "${1:-}" in
@@ -105,6 +113,7 @@ check|install)
 	sums
 	[ -n "$R" ] || [ "$(uname -r)" = $K ] || die "other kernel: $(uname -r)"
 	command -v iw >/dev/null || die "iw is missing, the proof needs it"
+	command -v nmcli >/dev/null || die "nmcli is missing, the trial needs it"
 	for m in $ALL; do
 		O=$(orig $m); [ -n "$O" ] || die "the kernel's own $m was not found"
 		C=$(used $m); T=$U/$m.ko; [ "$C" = "$O" ] || [ "$C" = "$T" ] || die "another $m is in use: $C"
@@ -155,14 +164,22 @@ trial-start)
 	n=$(($(cat "$TRIAL")+1)); echo $n > "$TRIAL"; sync; note "start $n of the trial"
 	[ $n -lt 3 ] || { note "two starts came to no decision: going back before the modules load"; note "$("$0" undo 2>&1 | tail -n 1)"; } ;;
 trial-watch)
-	good=0; while [ "$(cut -d. -f1 /proc/uptime)" -lt "${TRIAL_S:-300}" ]; do
-		if wifi; then good=$((good+1)); else good=0; fi
-		if [ $good -ge 12 ]; then P=$("$0" proof 2>&1); note "Wi-Fi is there $(cut -d. -f1 /proc/uptime) s after the start. $(echo "$P" | tail -n 1)"; trial_off; note "TRIAL GOOD, the modules stay"; exit 0; fi
+	good=0; none=0; left=; why="no Wi-Fi for 5 minutes"
+	while [ $none -lt "${TRIAL_LOOKS:-60}" ]; do
+		if wifi; then good=$((good+1)); else good=0; none=$((none+1)); fi
+		if [ $good -ge 12 ] && [ -n "$left" ]; then
+			now=$(crashes); [ "${now:-999}" -le "$left" ] || { why="the modem crashed when the phone left its access point"; break; }
+			P=$("$0" proof 2>&1) || { why=$(echo "$P" | tail -n 1); break; }
+			note "Wi-Fi came back after leaving the access point. $(echo "$P" | tail -n 1)"; trial_off; note "TRIAL GOOD, the modules stay"; exit 0
+		elif [ $good -ge 12 ] && no_call; then
+			before=$(crashes)
+			if [ -n "$before" ] && leave; then left=$before; good=0; none=0; note "left the access point once, no call was on"; else none=$((none+1)); fi
+		fi
 		sleep 5
 	done
-	note "no Wi-Fi ${TRIAL_S:-300} s after the start: going back"
+	note "$why: going back"
 	X=$("$0" undo 2>&1) || { note "NOT TAKEN BACK, no restart: $(echo "$X" | tail -n 1)"; exit 1; }
-	note "$(echo "$X" | tail -n 1)"; while call; do sleep 10; done; note "restarting once"; systemctl reboot ;;
+	note "$(echo "$X" | tail -n 1)"; until no_call; do sleep 10; done; note "restarting once"; systemctl reboot ;;
 proof)
 	for m in $ALL; do
 		L=$(od -An -v -tx1 "$S/module/$m/notes/.note.gnu.build-id" 2>/dev/null | tr -d ' \n'); [ -n "$L" ] || die "$m is not loaded"

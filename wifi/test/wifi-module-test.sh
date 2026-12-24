@@ -21,10 +21,17 @@ cat $D/addr"
 p systemctl <<< "#!/bin/sh
 echo \"\$*\" >> $D/systemctl.log"
 p mmcli <<< "#!/bin/sh
-[ ! -s $D/calls ] || { head -n 1 $D/calls; sed -i 1d $D/calls; }"
+[ -s $D/calls ] || { echo 'No calls were found'; exit 0; }
+c=\$(head -n 1 $D/calls); sed -i 1d $D/calls; [ \"\$c\" != fails ] || exit 1; echo \"\$c\""
+p nmcli <<< "#!/bin/sh
+echo \"\$*\" >> $D/nmcli.log; case \"\$*\" in *'device connect'*) cat $D/on-return >> $D/dmesg;; esac"
+p dmesg <<< "#!/bin/sh
+cat $D/dmesg"
+p lsinitramfs <<< "#!/bin/sh
+cat $D/initrd"
 p sleep <<< "#!/bin/sh
 exit 0"
-export PATH="$D/bin:$PATH"; iwtext 0x19ad "" HT20/HT40; : > "$D/link"; : > "$D/addr"; : > "$D/calls"
+export PATH="$D/bin:$PATH"; iwtext 0x19ad "" HT20/HT40; : > "$D/link"; : > "$D/addr"; : > "$D/calls"; : > "$D/dmesg"; : > "$D/on-return"
 bands() { iw phy | awk '/Band 2/{b=1} b && /Capabilities|HT20/{sub(/^[ \t]+/,""); print}'; }
 OTHERS="chariox_modem_guard.ko chariox-call-audio/q6adm.ko"
 new() { # a phone with the kernel's own Wi-Fi, and other modules of ours in updates
@@ -83,9 +90,19 @@ runs() { local x; for x in "mac80211 $1" "ath10k_core $2"; do set -- $x; mkdir -
 id() { awk -v m="$1" '$1==m{print $2}' "$NEW/build-id"; }; Z=0123456789012345678901234567890123456789
 phone; t "INSTALLED; works" $W install; t "not loaded" $W proof; runs $Z "$(id ath10k_core)"; t "another build of mac80211 runs" $W proof; runs "$(id mac80211)" $Z; t "another build of ath10k_core runs" $W proof
 runs "$(id mac80211)" "$(id ath10k_core)"; t "PROOF GOOD" $W proof; iwtext 0x19ad "" HT20; t "5 GHz changed" $W proof; iwtext 0x19ef /HT40 HT20/HT40; t "NOT GOOD" $W proof; iwtext 0x19ad "" HT20/HT40
+echo "== the early start image"
+phone; echo x > "$R/boot/initrd.img-$K"; : > "$D/initrd"; t "early start image could not be read" $W install; echo usr/lib/modules/x/mac80211.ko > "$D/initrd"; t "mac80211 is in the early start image" $W install; echo usr/lib/x.ko > "$D/initrd"; t "INSTALLED; works" $W install
 echo "== the trial start"
-phone; t "INSTALLED; works" $W install; t "start 1 of the trial" $BACK trial-start; echo "Connected to X" > "$D/link"; echo "    inet x" > "$D/addr"; t "TRIAL GOOD" env TRIAL_S=99999999999 $BACK trial-watch; is new new; t "^0$" units; t "PROOF GOOD" cat "$V/trial.log"; t "No such file" ls "$D/systemctl.log"
-phone; t "INSTALLED; works" $W install; t "start 1" $BACK trial-start; : > "$D/addr"; printf 'Call/1 incoming (active)\nCall/1 incoming (active)\n' > "$D/calls"; t "restarting once" env TRIAL_S=0 $BACK trial-watch; is stock before; t "^0$" units; t "^reboot$" cat "$D/systemctl.log"; t "^0$" sh -c "wc -l < $D/calls"
-phone; t "INSTALLED; works" $W install; rm "$D/systemctl.log"; echo x >> "$V/before/ath10k_core.ko"; t "NOT TAKEN BACK, no restart" env TRIAL_S=0 $BACK trial-watch; is new new; t "No such file" ls "$D/systemctl.log"
+trial() { phone; $W install > /dev/null; $BACK trial-start > /dev/null; rm -f "$D/systemctl.log" "$D/nmcli.log"; echo "Connected to X" > "$D/link"; echo "    inet x" > "$D/addr"; : > "$D/dmesg"; : > "$D/on-return"; printf "$1" > "$D/calls"; }
+stays() { is new new; t "^0$" units; t "No such file" ls "$D/systemctl.log"; }
+goes() { is stock before; t "^0$" units; t "^reboot$" cat "$D/systemctl.log"; t "^0$" sh -c "wc -l < $D/calls"; }
+ON='Call/1 incoming (active)\n'
+trial ""; t "TRIAL GOOD" $BACK trial-watch; stays; t "PROOF GOOD" cat "$V/trial.log"; t "^device disconnect wlan0 -w 60 device connect wlan0 $" eval 'tr "\n" " " < "$D/nmcli.log"'
+trial "fails\n$ON$ON"; t "TRIAL GOOD" $BACK trial-watch; stays; t "^0$" sh -c "wc -l < $D/calls"; t "^2$" sh -c "wc -l < $D/nmcli.log"
+trial ""; echo "remoteproc remoteproc2: crash detected in 4080000.remoteproc: type fatal error" > "$D/dmesg"; t "TRIAL GOOD" $BACK trial-watch; stays
+trial ""; echo "remoteproc remoteproc2: crash detected in 4080000.remoteproc: type fatal error" > "$D/on-return"; t "the modem crashed when the phone left" $BACK trial-watch; goes
+trial ""; iwtext 0x19ef /HT40 HT20/HT40; t "NOT GOOD.*going back" $BACK trial-watch; goes; iwtext 0x19ad "" HT20/HT40
+trial "fails\n$ON${ON}fails\n"; : > "$D/addr"; t "restarting once" $BACK trial-watch; t "no Wi-Fi for 5 minutes: going back" cat "$V/trial.log"; goes; t "No such file" ls "$D/nmcli.log"
+trial ""; : > "$D/addr"; echo x >> "$V/before/ath10k_core.ko"; t "NOT TAKEN BACK, no restart" $BACK trial-watch; is new new; t "No such file" ls "$D/systemctl.log"
 phone; t "INSTALLED; works" $W install; t "start 1" $BACK trial-start; t "start 2" $BACK trial-start; is new new; t "going back before the modules load" $BACK trial-start; is stock before; t "^0$" units
 echo "$((n-bad))/$n PASS"; [ $bad = 0 ]
