@@ -21,9 +21,9 @@ repository (see `LICENSE` at the root). Each release tag publishes the built mod
 | Path | What |
 | --- | --- |
 | `patches/` | `git format-patch` series on Mobian's kernel `salsa.debian.org/Mobian-team/devices/kernels/qcom-linux`, tag `mobian/sdm845-6.12.49-1`, with its `debian/patches/series` applied. |
-| `build-modules.sh`, `gen-symvers.py` | Builds the 12 sound modules natively on the phone, for exactly the kernel it runs. `Module.symvers` is rebuilt from the CRCs in the stock modules (the matching headers package is no longer published). |
-| `call-audio-modules.sh` | On the phone: `status`, `install DIR`, `remove`. Both changes take effect at the next start. |
-| `test/` | `call-test.sh` drives a live call test of the modules alone (no kernel): it records the caller, plays prompts and the caller's own voice back, and prints PASS/FAIL per probe. `--dry-run` needs no call. |
+| `build-modules.sh`, `kernel-tree.sh`, `gen-symvers.py` | Builds the 12 sound modules, natively on the phone or with `--cross` on another machine, for exactly the kernel the phone runs. `kernel-tree.sh` keeps the kernel source and gives it the patches of this directory; a patch that came later is never left out. `Module.symvers` is rebuilt from the CRCs in the stock modules (the matching headers package is no longer published). |
+| `call-audio-modules.sh` | On the phone: `status`, `install DIR`, `back`, `remove`. Changes take effect at the next start. |
+| `test/` | `call-test.sh` drives a live call test of the modules alone (no kernel): it records the caller, plays prompts and the caller's own voice back, and prints PASS/FAIL per probe. `--dry-run` needs no call. `kernel-tree-test.sh` and `modules-way-back-test.sh` need no phone. |
 
 Built modules are never committed: `build-modules.sh` writes them, `../pack-bundle.sh` puts them in the phone image
 under `lib/chariox/call-audio/`, and `../provision-phone.sh` installs them.
@@ -66,6 +66,14 @@ under `lib/chariox/call-audio/`, and `../provision-phone.sh` installs them.
    recording (`Mic1`/`Mic2`) run without an active RX stream. Paired with `bundle/ucm2/OnePlus/enchilada/VoiceCall.conf`
    (`RX INT0_1 INTERP = 'RX INT0_1 MIX1'` + `Speaker` device) and `bundle/audio/chariox-ringd` (`feedbackd` profile
    `full` + `phone-incoming-call` trigger when `gnome-calls` is absent).
+8. `ASoC: qcom: q6adm: the the copp device only during last instance`: Linux 6.12.64, stable commit `0eb81013e47d`
+   (upstream `74cc4f3ea4e9`), unchanged. Streams that play to the same output share one device in the DSP ("Found
+   Matching Copp"). The 6.12.49 driver closes it when the FIRST of them closes. The close of the others is then refused
+   ("cmd = 0x10327 return error = 0x2", "Failed to close copp -22"), the dead entry stays in the driver's list, and
+   every later stream on that output is connected to nothing ("cmd = 0x10325 return error = 0x2") until the phone
+   restarts. With the patch only the last user closes it. It is the only change to `q6adm.c` between v6.12.49 and
+   v6.12.64; `q6routing.c`, its only caller, is the same in both. Drop it when the phone's kernel is 6.12.64 or later.
+   Not yet tried on the phone.
 
 The proven live call (2026-12-11) ran modules built from 0002-0005 plus a DEBUG patch (q6cvs module parameters for
 other record/playback ports, defaults equal to the code here, and a log line per start command). That patch is not
@@ -90,8 +98,20 @@ does not answer, the call goes on, the refusal is logged and shown on the call (
 
 ```sh
 call-audio-modules.sh install <dir from build-modules.sh>   # then restart the phone
+call-audio-modules.sh back                                  # then restart the phone: the set of before that install
 call-audio-modules.sh remove                                # then restart the phone: stock again
 ```
+
+Built on another machine, with three things of the phone (`/boot/config-6.12-sdm845`, the output of `gen-symvers.py` on
+its stock modules, and `uname -v`):
+
+```sh
+KERNEL_CONFIG=config-6.12-sdm845 SYMVERS=Module.symvers KERNEL_BUILD="#6.12.49-1 SMP PREEMPT ..." \
+  build-modules.sh --cross OUT WORK
+```
+
+`install` keeps the set it replaces in `/var/lib/chariox-call-audio/before`; `back` installs that one, with the same
+checks, and keeps the other.
 
 `install` copies the modules to `/lib/modules/<release>/updates/chariox-call-audio/` and runs `depmod`. The stock
 modules are not touched; no initramfs or boot image is rebuilt. It refuses, and changes nothing, when the modules
