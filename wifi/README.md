@@ -10,8 +10,17 @@ On this phone the Wi-Fi runs inside the modem. When ath10k takes the Wi-Fi unit 
 | `0001` | changes its bandwidth | unit down and up while connected | unit stays, only the bandwidth towards the AP changes; 2.4 GHz never offers 40 MHz |
 | `0002` | announces another channel | unit down and up while connected | the phone leaves in the normal order and connects again on the new channel |
 | `0003` | gets wider than it was at connection time | (after `0001`) unit stays narrow and, from reading, cannot receive wide frames | the phone leaves in the normal order and connects again with the new width |
+| `0004` | anything that makes the phone leave or change the AP | the driver waits 3 s for an answer about the deleted pairwise key that the firmware never gives | the key is overwritten, like the group key since 487e8a8c3421 |
 
 `0001` also carries mainline commit 487e8a8c3421 (group keys). Mainline has no fix for `0002`.
+
+## Damaged beacons (`mac80211/`)
+
+One AP sends beacons whose extended capabilities element is one byte shorter than its length says, on 2.4 and on 5 GHz; its probe responses are whole. The driver passes frames on as they come. Everything after that element is read one byte off, so the VHT elements are not found. mac80211 notes that the last element does not end with the frame ("corrupt beacon"), and still took the missing elements for a change from VHT to HT: every move to 5 GHz ended at the first beacon.
+
+`mac80211/0001` keeps the connection as it is when a beacon cannot be read to its end. A whole beacon without VHT is believed at once, as before. Mainline has no fix for this (December 2026).
+
+`build-module.sh` and `wifi-module.sh` handle `ath10k_core.ko` only. There is no installer for `mac80211.ko` yet.
 
 ## Build
 
@@ -46,6 +55,8 @@ A new kernel package keeps the name `6.12-sdm845` but not the symbol checksums, 
 
 ## Tests
 
+- `test/damaged-beacon/run.sh TREE KERNEL OUT` (in the container of its `Dockerfile`, about 5 minutes): simulated radios with the phone's kernel and that same missing byte, `mac80211` before and after the patch. Single damaged beacons, 100 in a row, joining while every beacon is damaged: before, the connection is lost in all three; after, never. Whole beacons without VHT: both leave the AP. All 146 exported symbol checksums are unchanged.
+- `0004` is built, not tried: no simulation runs the modem's firmware. Only the phone can show that the 3 s are gone.
 - `test/wifi-module-test.sh NEW BEFORE STOCK`: install, way back, damage, power cuts in `undo`, a new kernel package and proof in a made-up root. It needs about 40 s.
 - The same steps across three starts of a virtual machine with the phone's kernel and no network: driver of today, new driver, driver of today again.
 - Simulated radio (mac80211_hwsim) with the phone's kernel, 3 kinds of channel announcement, 12 each. Before: the unit goes down while connected in 36 of 36. With the `0002` flag change: in 0 of 36, and the phone connects again each time, after at most 9 s.

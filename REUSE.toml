@@ -12,7 +12,7 @@ SPDX-FileCopyrightText = "Chariox contributors"
 SPDX-License-Identifier = "GPL-2.0-only"
 
 [[annotations]]
-path = ["call-audio/patches/*.patch", "charger/patches/*.patch", "wifi/patches/*.patch"]
+path = ["call-audio/patches/*.patch", "charger/patches/*.patch", "wifi/patches/*.patch", "wifi/mac80211/*.patch", "wifi/test/damaged-beacon/*.patch"]
 precedence = "override"
 SPDX-FileCopyrightText = "Linux kernel contributors and Chariox contributors"
 SPDX-License-Identifier = "GPL-2.0-only"

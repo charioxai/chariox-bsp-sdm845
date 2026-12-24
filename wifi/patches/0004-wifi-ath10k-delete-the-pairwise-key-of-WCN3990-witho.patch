@@ -1,0 +1,31 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chariox <noreply@chariox.com>
+Date: Thu, 24 Dec 2026 16:30:00 +0000
+Subject: [PATCH] wifi: ath10k: delete the pairwise key of WCN3990 without a
+ wait of 3 seconds
+
+The WCN3990 firmware does not answer the deletion of a pairwise key either.
+ath10k waits 3 seconds for the answer, with the driver's lock held, at every
+disconnect, and then warns "failed to install key ... -110".
+
+Overwrite the key with a junk value, as mainline does for group keys since
+commit 487e8a8c3421: the firmware answers the installation of a key.
+---
+diff --git a/drivers/net/wireless/ath/ath10k/mac.c b/drivers/net/wireless/ath/ath10k/mac.c
+--- a/drivers/net/wireless/ath/ath10k/mac.c
++++ b/drivers/net/wireless/ath/ath10k/mac.c
+@@ -289,9 +289,11 @@
+ 		key->flags |= IEEE80211_KEY_FLAG_GENERATE_IV;
+ 
+ 	if (cmd == DISABLE_KEY) {
+-		if (flags & WMI_KEY_GROUP) {
++		if (flags & WMI_KEY_GROUP || QCA_REV_WCN3990(ar)) {
+ 			/* Not all hardware handles group-key deletion operation
+ 			 * correctly. Replace the key with a junk value to invalidate it.
++			 * WCN3990 never answers the deletion of a pairwise key either:
++			 * every disconnect waited 3 seconds for it.
+ 			 */
+ 			get_random_bytes(key->key, key->keylen);
+ 		} else {
+-- 
+2.53.0
