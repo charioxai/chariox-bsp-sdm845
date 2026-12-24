@@ -1,0 +1,73 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Chariox <noreply@chariox.com>
+Date: Thu, 24 Dec 2026 16:30:00 +0000
+Subject: [PATCH] wifi: mac80211: do not leave an AP because of a damaged
+ beacon
+
+An AP sent beacons in which the VHT elements start one byte too early, in
+the place of the last byte of the extended capabilities. They are read one
+byte off and not found, and the parser notes that the last element does not
+end with the frame. mac80211 took the missing
+elements for a change from VHT to HT and disconnected at the first such
+beacon.
+
+The scan code already does not trust such a beacon for what it could not
+read. Do the same here: when the elements of a beacon do not end with the
+frame, a lower mode is no news about the AP. Keep the connection as it is.
+A whole beacon without the elements is still believed at once.
+---
+diff --git a/net/mac80211/mlme.c b/net/mac80211/mlme.c
+--- a/net/mac80211/mlme.c
++++ b/net/mac80211/mlme.c
+@@ -989,7 +989,7 @@
+ 
+ static int ieee80211_config_bw(struct ieee80211_link_data *link,
+ 			       struct ieee802_11_elems *elems,
+-			       bool update, u64 *changed)
++			       bool update, u16 stype, u64 *changed)
+ {
+ 	struct ieee80211_channel *channel = link->conf->chanreq.oper.chan;
+ 	struct ieee80211_sub_if_data *sdata = link->sdata;
+@@ -1012,6 +1012,21 @@
+ 					      elems, true, &link->u.mgd.conn,
+ 					      &ap_chandef);
+ 
++	/*
++	 * The last element of this beacon doesn't end where the frame ends, so
++	 * the elements after some point could not be read. That an element is
++	 * missing then doesn't mean that the AP stopped using it: keep the
++	 * connection as it is and wait for a beacon that can be read.
++	 */
++	if (stype == IEEE80211_STYPE_BEACON &&
++	    elems->parse_error & IEEE80211_PARSE_ERR_INVALID_END &&
++	    ap_mode < link->u.mgd.conn.mode) {
++		if (net_ratelimit())
++			link_info(link, "damaged beacon, staying with %s\n",
++				  ieee80211_conn_mode_str(link->u.mgd.conn.mode));
++		return 0;
++	}
++
+ 	if (ap_mode != link->u.mgd.conn.mode) {
+ 		link_info(link,
+ 			  "AP appears to change mode (expected %s, found %s), disconnect\n",
+@@ -4826,7 +4841,7 @@
+ 	/* check/update if AP changed anything in assoc response vs. scan */
+ 	if (ieee80211_config_bw(link, elems,
+ 				link_id == assoc_data->assoc_link_id,
+-				changed)) {
++				IEEE80211_STYPE_ASSOC_RESP, changed)) {
+ 		ret = false;
+ 		goto out;
+ 	}
+@@ -6991,7 +7006,8 @@
+ 
+ 	changed |= ieee80211_recalc_twt_req(sdata, sband, link, link_sta, elems);
+ 
+-	if (ieee80211_config_bw(link, elems, true, &changed)) {
++	if (ieee80211_config_bw(link, elems, true, IEEE80211_STYPE_BEACON,
++				&changed)) {
+ 		ieee80211_set_disassoc(sdata, IEEE80211_STYPE_DEAUTH,
+ 				       WLAN_REASON_DEAUTH_LEAVING,
+ 				       true, deauth_buf);
+-- 
+2.53.0

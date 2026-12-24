@@ -21,6 +21,7 @@ uses the modules published here and never contains GPL code.
 | `call-audio/gen-symvers.py` | Rebuilds `Module.symvers` for out-of-tree module builds. |
 | `call-audio/test/` | Live call-audio test on the phone and its prompt generator (espeak-ng at test time only). |
 | `charger/` | PMI8998 charger driver fix (JEITA warm limit, charge inhibit, USB-C current, health report): patch, cross build, install/rollback, tests. Not yet released to phones (held rows 1399/1119). |
+| `wifi/` | Wi-Fi driver (ath10k) fixes: a bandwidth or channel change of the access point no longer takes the modem down. Patches, cross build, install and way back, tests. |
 | `tools/check-licences.sh` | Proves every file is GPL-2.0-only and carries its SPDX lines. |
 | `tools/make-release.sh` | Builds a release: the modules for one phone kernel plus the complete source of the same commit. |
 

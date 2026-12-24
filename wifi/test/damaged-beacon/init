@@ -1,0 +1,45 @@
+#!/bin/bash
+# SPDX-FileCopyrightText: Chariox contributors
+# SPDX-License-Identifier: GPL-2.0-only
+# Process 1 of the test machine: one AP (5 GHz, 80 MHz) and one client on simulated radios. mac= and case= on the kernel command line.
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin; B=/bin/busybox
+$B mount -t proc p /proc; $B mount -t sysfs s /sys; $B mount -t tmpfs t /run; $B mount -t tmpfs t /tmp
+C=$(sed 's/.*case=\([a-z]*\).*/\1/' /proc/cmdline); V=$(sed 's/.*mac=\([a-z]*\).*/\1/' /proc/cmdline); P=/sys/module/mac80211_hwsim/parameters
+say() { echo "T $V/$C $*"; }
+is() { if [ "$2" "$3" "$4" ]; then say "ok $1: $2"; else say "FAIL $1: $2, wanted $3 $4"; fi; }
+end() { say END; sleep 0.5; $B poweroff -f; sleep 60; }
+lost() { dmesg | grep -c "appears to change mode"; }
+up() { local i; for i in $(seq 40); do iw dev wlan1 link | grep -q Connected && return; sleep 0.5; done; say "FAIL no connection, connections lost: $(lost)"; tail -n 5 /tmp/ap.log /tmp/sta.log; end; }
+stays() { up; is "$1: connections lost" "$(lost)" -eq 0; is "$1: losses wpa_supplicant saw" "$(grep -cE 'CTRL-EVENT-(DISCONNECTED|ASSOC-REJECT)' /tmp/sta.log)" -eq 0
+	is "$1: width" "$(iw dev wlan1 info | sed -n 's/.*width: \([0-9]*\) MHz.*/\1/p')" -eq 80; }
+for m in rfkill libarc4 cfg80211 mac80211-$V; do insmod /t/$m.ko; done; insmod /t/mac80211_hwsim.ko radios=2 channels=2 regtest=5; sleep 1; ip link set lo up
+NET=sim$RANDOM; KEY=$RANDOM$RANDOM$RANDOM$RANDOM$RANDOM	# made up at every start
+cat > /tmp/ap.conf <<X
+interface=wlan0
+driver=nl80211
+ssid=$NET
+wpa=2
+wpa_key_mgmt=WPA-PSK
+rsn_pairwise=CCMP
+wpa_passphrase=$KEY
+hw_mode=a
+channel=36
+wmm_enabled=1
+ieee80211n=1
+ht_capab=[HT40+][SHORT-GI-20][SHORT-GI-40]
+ieee80211ac=1
+vht_capab=[MAX-MPDU-11454][RXLDPC][SHORT-GI-80][TX-STBC-2BY1]
+vht_oper_chwidth=1
+vht_oper_centr_freq_seg0_idx=42
+X
+printf 'network={\n ssid="%s"\n psk="%s"\n}\n' "$NET" "$KEY" > /tmp/sta.conf
+[ $C != join ] || echo 1000000 > $P/bcn_early
+hostapd -B -f /tmp/ap.log /tmp/ap.conf > /dev/null || { cat /tmp/ap.log; say "FAIL hostapd"; end; }
+wpa_supplicant -B -i wlan1 -c /tmp/sta.conf -f /tmp/sta.log > /dev/null; up; sleep 1.5
+case $C in
+single)	for i in $(seq 12); do echo 1 > $P/bcn_early; sleep 0.8; done; stays "12 single damaged beacons" ;;
+row)	echo 100 > $P/bcn_early; sleep 12; stays "100 damaged beacons in a row" ;;
+join)	sleep 20; stays "joined while every beacon is damaged"; echo 0 > $P/bcn_early; sleep 2; stays "beacons whole again" ;;
+whole)	echo 20 > $P/bcn_early; sleep 3; b=$(lost); echo 30 > $P/bcn_novht; sleep 4; is "whole beacons without VHT: connections lost" $(($(lost)-b)) -ge 1; up; say "ok connected again" ;;
+esac
+dmesg | grep -E "VHT information|appears|damaged beacon" | tail -n 4; end
