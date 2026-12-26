@@ -9,7 +9,7 @@
 #                                   install OUT); WORK keeps the kernel tree between builds (default /var/cache/chariox/call-audio-build)
 #
 # The source is the Debian kernel the image was built from: Mobian's qcom-linux at the tag of the installed
-# package, with its debian/patches series, plus patches/0002-0007 of this directory (0001 changes apr.c, which is
+# package, with its debian/patches series, plus patches/0002 and later of this directory (0001 changes apr.c, which is
 # built into the kernel image, so it is not part of a module build). linux-headers for 6.12.49-1 is no longer
 # published and the kernel has CONFIG_MODVERSIONS=y, so Module.symvers is rebuilt from the symbol CRCs recorded in
 # the stock modules (gen-symvers.py).
@@ -43,7 +43,12 @@ if [ ! -d linux ]; then
 	# The Debian source is upstream plus a quilt series.
 	for p in $(grep -v '^#' debian/patches/series); do git apply --index "debian/patches/$p"; done
 	git commit -q -m "Apply debian/patches series of $TAG"
-	git am "$HERE"/patches/000[2-9]-*.patch
+	set --
+	for p in "$HERE"/patches/[0-9][0-9][0-9][0-9]-*.patch; do
+		case "${p##*/}" in 0001-*) continue ;; esac
+		set -- "$@" "$p"
+	done
+	git am "$@"
 	cd ..
 fi
 cd linux
@@ -72,7 +77,7 @@ done
 	echo "build=$(uname -v)"
 	echo "vermagic=$stock_vermagic"
 	echo "package=$PACKAGE $PACKAGE_VERSION"
-	echo "patches=$(cd "$HERE/patches" && ls 000[2-9]-*.patch | tr '\n' ' ' | sed 's/ $//')"
+	echo "patches=$(cd "$HERE/patches" && LC_ALL=C ls [0-9][0-9][0-9][0-9]-*.patch | grep -v '^0001-' | tr '\n' ' ' | sed 's/ $//')"
 	echo "source=$REPO $TAG $(git rev-parse HEAD)"
 } > "$stage/MANIFEST"
 (cd "$stage" && sha256sum -- *.ko MANIFEST > SHA256SUMS)

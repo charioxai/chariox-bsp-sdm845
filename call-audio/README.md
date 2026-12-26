@@ -66,6 +66,15 @@ under `lib/chariox/call-audio/`, and `../provision-phone.sh` installs them.
    recording (`Mic1`/`Mic2`) run without an active RX stream. Paired with `bundle/ucm2/OnePlus/enchilada/VoiceCall.conf`
    (`RX INT0_1 INTERP = 'RX INT0_1 MIX1'` + `Speaker` device) and `bundle/audio/chariox-ringd` (`feedbackd` profile
    `full` + `phone-incoming-call` trigger when `gnome-calls` is absent).
+9. `ASoC: qcom: q6asm: handle the responses after closing` (`patches/0009-...`, upstream Linux commit
+   `a354f030dbce17ab3cf299660a38b162d97f7151`, Srinivas Kandagatla): recognises rejected `ASM_DATA_CMD_READ_V2`,
+   `ASM_DATA_CMD_WRITE_V2` and `ASM_DATA_CMD_EOS` basic responses arriving from the DSP after a stream closes instead
+   of treating them as unexpected opcodes (`command[0x10dac] not expecting rsp`).
+10. `ASoC: qcom: q6asm: drop DSP responses for closed data streams` (`patches/0010-...`, upstream Linux commit
+    `8a066a81ee0c1b6cdbd81393536c3b2d19ccef25`, Cédric Bellegarde): drops those closed-stream basic responses via
+    `goto done` in `q6asm_stream_callback()` before they can overwrite the pending command result and wake a
+    concurrent `CLOSE` waiter. Prevents 5-second `0x10bcd` command timeouts and empty capture starts on repeated
+    microphone opens.
 
 The proven live call (2026-12-11) ran modules built from 0002-0005 plus a DEBUG patch (q6cvs module parameters for
 other record/playback ports, defaults equal to the code here, and a log line per start command). That patch is not
