@@ -1,0 +1,56 @@
+Description: Open only the IMS connection
+ The modem may ask for any connection, also the one for an emergency call over
+ 4G. On a Chariox phone an emergency call stays on the ordinary network, so a
+ request for any other access point is refused before anything is opened.
+Author: Chariox
+Forwarded: not-needed
+Last-Update: 2026-12-27
+---
+--- a/qvd-server.c
++++ b/qvd-server.c
+@@ -280,12 +280,26 @@
+ 	g_free(connect_data);
+ }
+ 
++// "ims", also with an operator suffix ("ims.mnc001.mcc001.gprs"), never an
++// empty suffix or an emergency label.
++static gboolean is_ims_apn(const gchar *apn)
++{
++	if (g_ascii_strncasecmp(apn, "ims", 3) != 0)
++		return FALSE;
++	if (apn[3] == '\0')
++		return TRUE;
++	if (apn[3] != '.' || apn[4] == '\0')
++		return FALSE;
++	return g_ascii_strcasecmp(apn + 4, "sos") != 0
++	    && g_ascii_strcasecmp(apn + 4, "emergency") != 0;
++}
++
+ static void process_start_connection(QVDServer *server, QVDMessage *msg)
+ {
+ 	MMBearerIpFamily ip_family;
+ 	QVDConnection *conn;
+ 	GError *err = NULL;
+-	struct imsd_start_connection_req req;
++	struct imsd_start_connection_req req = { 0 };
+ 	struct qvd_connect_data *connect_data;
+ 	gint *client;
+ 	guint node, port;
+@@ -301,6 +315,17 @@
+ 		return;
+ 	}
+ 
++	req.conn_params.apn[sizeof(req.conn_params.apn) - 1] = '\0';
++
++	// The modem asks for other connections too, for example the one for an
++	// emergency call over 4G. Those calls stay on the ordinary network.
++	if (!is_ims_apn(req.conn_params.apn)) {
++		g_printerr("IMSD Start Connection: refused, not the IMS connection\n");
++		encode_error(msg, 1);
++		g_object_unref(msg);
++		return;
++	}
++
+ 	if (req.conn_params.ip_family == IMSD_AF_IPV4) {
+ 		g_info("Req: Start connection, conn %d, sub %d, type: IPv4, apn: %s\n",
+ 			req.connection, req.subscription, req.conn_params.apn);

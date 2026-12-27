@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: 2023-2026 Richard Acayan and other 81voltd contributors, Chariox contributors
+# SPDX-License-Identifier: GPL-2.0-or-later
+
+81voltd 1.2.0 with Chariox only-ims.patch
+Upstream: https://gitlab.postmarketos.org/modem/81voltd
+
+Copyright:
+  2023-2026 Richard Acayan (81voltd)
+  2025-2026 Achill Gilgenast (meson.build, service files)
+  2025 Alexandre Viard (man page)
+  2026 Chariox contributors (only-ims.patch)
+
+License: GNU General Public License, version 2 or (at your option) any later
+version (GPL-2.0-or-later). See LICENSE for the full license text.
+
+Complete corresponding source: 81voltd_1.2.0.orig.tar.gz and only-ims.patch,
+distributed alongside the binary in 81voltd-1.2.0-chariox-source.tar.xz and in
+calls-4g/ of charioxai/chariox-bsp-sdm845 at the commit named in BSP_RELEASE.
