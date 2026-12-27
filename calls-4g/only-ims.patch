@@ -1,29 +1,31 @@
 Description: Open only the IMS connection
  The modem may ask for any connection, also the one for an emergency call over
  4G. On a Chariox phone an emergency call stays on the ordinary network, so a
- request for any other access point is refused before anything is opened.
+ request for any access point other than "ims" (or its 3GPP TS 23.003 operator
+ FQDN "ims.mncNNN.mccNNN.gprs") is refused before anything is opened.
 Author: Chariox
 Forwarded: not-needed
 Last-Update: 2026-12-27
 ---
 --- a/qvd-server.c
 +++ b/qvd-server.c
-@@ -280,12 +280,26 @@
+@@ -280,12 +280,27 @@
  	g_free(connect_data);
  }
  
-+// "ims", also with an operator suffix ("ims.mnc001.mcc001.gprs"), never an
-+// empty suffix or an emergency label.
++// Strictly allow only "ims" or its 3GPP TS 23.003 §9.1 operator-identifier
++// FQDN "ims.mnc<3 digits>.mcc<3 digits>.gprs" (case-insensitive). Every other
++// APN (including operator emergency APNs such as "ims.sos.mnc*.mcc*.gprs" or
++// "ims.e911") is refused so emergency calls stay on the ordinary network.
 +static gboolean is_ims_apn(const gchar *apn)
 +{
-+	if (g_ascii_strncasecmp(apn, "ims", 3) != 0)
-+		return FALSE;
-+	if (apn[3] == '\0')
++	if (g_ascii_strcasecmp(apn, "ims") == 0)
 +		return TRUE;
-+	if (apn[3] != '.' || apn[4] == '\0')
-+		return FALSE;
-+	return g_ascii_strcasecmp(apn + 4, "sos") != 0
-+	    && g_ascii_strcasecmp(apn + 4, "emergency") != 0;
++	return g_ascii_strncasecmp(apn, "ims.mnc", 7) == 0
++	    && g_ascii_isdigit(apn[7]) && g_ascii_isdigit(apn[8]) && g_ascii_isdigit(apn[9])
++	    && g_ascii_strncasecmp(apn + 10, ".mcc", 4) == 0
++	    && g_ascii_isdigit(apn[14]) && g_ascii_isdigit(apn[15]) && g_ascii_isdigit(apn[16])
++	    && g_ascii_strcasecmp(apn + 17, ".gprs") == 0;
 +}
 +
  static void process_start_connection(QVDServer *server, QVDMessage *msg)
@@ -36,7 +38,7 @@ Last-Update: 2026-12-27
  	struct qvd_connect_data *connect_data;
  	gint *client;
  	guint node, port;
-@@ -301,6 +315,17 @@
+@@ -301,6 +316,17 @@
  		return;
  	}
  

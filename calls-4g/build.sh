@@ -79,7 +79,7 @@ in_container_test() {
   echo "=== GREEN check: patched 81voltd allows only ims and refuses everything else ==="
   for apn in ims IMS ims.mnc001.mcc001.gprs; do ask new "$apn" 6 waits || failed=1; done
   ask new ims 4 waits || failed=1
-  for apn in sos SOS internet imsx xims im '' ims. ims.sos ims.emergency; do ask new "$apn" 6 refused || failed=1; done
+  for apn in sos SOS internet imsx xims im '' ims. ims.sos ims.emergency ims.sos.mnc001.mcc001.gprs ims.emergency.mnc001.mcc001.gprs ims.e911 ims.e112 ims.foo ims.mnc01.mcc001.gprs ims.mnc001.mcc001.gprs.extra; do ask new "$apn" 6 refused || failed=1; done
   ask new sos 4 refused || failed=1
   return "$failed"
 }
