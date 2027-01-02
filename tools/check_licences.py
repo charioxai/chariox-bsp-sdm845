@@ -7,7 +7,7 @@ usage: check_licences.py --policy pack|bsp [--repo DIR]
 
 Checks every tracked file of the repository:
   1. REUSE.toml maps it to a licence the policy allows (pack: proprietary or permissive, never GPL/LGPL/AGPL;
-     bsp: GPL-2.0-only only).
+     bsp: GPL-2.0-only or -or-later).
   2. A file that can carry comments has both SPDX lines in its first 1024 bytes, and its identifier equals the
      REUSE.toml licence.
   3. No SPDX identifier anywhere in a file names a licence the policy refuses (catches pasted GPL blocks).
@@ -31,9 +31,9 @@ from pathlib import Path
 
 ALLOWED = {
     "pack": {"LicenseRef-Chariox-Proprietary", "BSD-3-Clause", "MIT", "Apache-2.0", "MIT OR Apache-2.0"},
-    "bsp": {"GPL-2.0-only"},
+    "bsp": {"GPL-2.0-only", "GPL-2.0-or-later"},
 }
-NO_COMMENT_SUFFIXES = {".json", ".patch", ".png", ".jpg", ".svg", ".ko", ".bin"}
+NO_COMMENT_SUFFIXES = {".json", ".patch", ".png", ".jpg", ".svg", ".ko", ".bin", ".gz"}
 NO_COMMENT_NAMES = {"LICENSE"}
 GPL_ID = re.compile(r"\b(A|L)?GPL-[0-9]", re.I)
 PACK_FORBIDDEN_TEXT = [

@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Chariox contributors
 # SPDX-License-Identifier: GPL-2.0-only
 #
-# Path -> licence map of the public BSP (charioxai/chariox-bsp-sdm845). Everything here is GPL-2.0-only.
+# Path -> licence map of the public BSP (charioxai/chariox-bsp-sdm845). Everything here is GPL-2.0-only, except 81voltd and its patch.
 # tools/check-licences.sh enforces it.
 version = 1
 
@@ -22,3 +22,9 @@ path = ["LICENSE", "LICENSES/GPL-2.0-only.txt"]
 precedence = "override"
 SPDX-FileCopyrightText = "Free Software Foundation, Inc."
 SPDX-License-Identifier = "GPL-2.0-only"
+
+[[annotations]]
+path = ["calls-4g/81voltd_*.orig.tar.gz", "calls-4g/only-ims.patch", "calls-4g/COPYRIGHT"]
+precedence = "override"
+SPDX-FileCopyrightText = "2023-2026 Richard Acayan and other 81voltd contributors, Chariox contributors"
+SPDX-License-Identifier = "GPL-2.0-or-later"

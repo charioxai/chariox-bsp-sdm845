@@ -1,0 +1,58 @@
+Description: Open only the IMS connection
+ The modem may ask for any connection, also the one for an emergency call over
+ 4G. On a Chariox phone an emergency call stays on the ordinary network, so a
+ request for any access point other than "ims" (or its 3GPP TS 23.003 operator
+ FQDN "ims.mncNNN.mccNNN.gprs") is refused before anything is opened.
+Author: Chariox
+Forwarded: not-needed
+Last-Update: 2026-12-27
+---
+--- a/qvd-server.c
++++ b/qvd-server.c
+@@ -280,12 +280,27 @@
+ 	g_free(connect_data);
+ }
+ 
++// Strictly allow only "ims" or its 3GPP TS 23.003 §9.1 operator-identifier
++// FQDN "ims.mnc<3 digits>.mcc<3 digits>.gprs" (case-insensitive). Every other
++// APN (including operator emergency APNs such as "ims.sos.mnc*.mcc*.gprs" or
++// "ims.e911") is refused so emergency calls stay on the ordinary network.
++static gboolean is_ims_apn(const gchar *apn)
++{
++	if (g_ascii_strcasecmp(apn, "ims") == 0)
++		return TRUE;
++	return g_ascii_strncasecmp(apn, "ims.mnc", 7) == 0
++	    && g_ascii_isdigit(apn[7]) && g_ascii_isdigit(apn[8]) && g_ascii_isdigit(apn[9])
++	    && g_ascii_strncasecmp(apn + 10, ".mcc", 4) == 0
++	    && g_ascii_isdigit(apn[14]) && g_ascii_isdigit(apn[15]) && g_ascii_isdigit(apn[16])
++	    && g_ascii_strcasecmp(apn + 17, ".gprs") == 0;
++}
++
+ static void process_start_connection(QVDServer *server, QVDMessage *msg)
+ {
+ 	MMBearerIpFamily ip_family;
+ 	QVDConnection *conn;
+ 	GError *err = NULL;
+-	struct imsd_start_connection_req req;
++	struct imsd_start_connection_req req = { 0 };
+ 	struct qvd_connect_data *connect_data;
+ 	gint *client;
+ 	guint node, port;
+@@ -301,6 +316,17 @@
+ 		return;
+ 	}
+ 
++	req.conn_params.apn[sizeof(req.conn_params.apn) - 1] = '\0';
++
++	// The modem asks for other connections too, for example the one for an
++	// emergency call over 4G. Those calls stay on the ordinary network.
++	if (!is_ims_apn(req.conn_params.apn)) {
++		g_printerr("IMSD Start Connection: refused, not the IMS connection\n");
++		encode_error(msg, 1);
++		g_object_unref(msg);
++		return;
++	}
++
+ 	if (req.conn_params.ip_family == IMSD_AF_IPV4) {
+ 		g_info("Req: Start connection, conn %d, sub %d, type: IPv4, apn: %s\n",
+ 			req.connection, req.subscription, req.conn_params.apn);
